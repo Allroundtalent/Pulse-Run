@@ -7,7 +7,34 @@ import java.util.*;
 public class GameView extends SurfaceView implements Runnable {
     private static final class Platform {
         final RectF rect;
-        Platform(RectF r) { rect = r; }
+        final float minX, maxX, minY, maxY, speed;
+        float vx = 0f, vy = 0f, dirX = 1f, dirY = 1f;
+        Platform(RectF r) {
+            this(r, r.left, r.left, r.top, r.top, 0f);
+        }
+        Platform(RectF r, float minX, float maxX, float minY, float maxY, float speed) {
+            rect = r; this.minX = minX; this.maxX = maxX; this.minY = minY; this.maxY = maxY; this.speed = speed;
+            if (maxX > minX) vx = speed;
+            if (maxY > minY) vy = speed;
+        }
+        void update(float dt) {
+            float prevLeft = rect.left, prevTop = rect.top;
+            float w = rect.width(), h = rect.height();
+            if (maxX > minX && speed > 0f) {
+                float nx = rect.left + dirX * speed * dt;
+                if (nx < minX) { nx = minX; dirX = 1f; }
+                else if (nx + w > maxX) { nx = maxX - w; dirX = -1f; }
+                rect.offsetTo(nx, rect.top);
+            }
+            if (maxY > minY && speed > 0f) {
+                float ny = rect.top + dirY * speed * dt;
+                if (ny < minY) { ny = minY; dirY = 1f; }
+                else if (ny + h > maxY) { ny = maxY - h; dirY = -1f; }
+                rect.offsetTo(rect.left, ny);
+            }
+            vx = dt > 0f ? (rect.left - prevLeft) / dt : 0f;
+            vy = dt > 0f ? (rect.top - prevTop) / dt : 0f;
+        }
     }
     private static final class Spike {
         final RectF bounds, hitbox;
@@ -27,6 +54,7 @@ public class GameView extends SurfaceView implements Runnable {
     private final float airAccel = 2400f, airDecel = 900f;
     private final float gravity = 2500f, fallGravityMultiplier = 1.45f, jumpVelocity = -940f;
     private boolean onGround = false, canAirDash = true;
+    private Platform standingPlatform = null;
     private float coyoteTimer = 0f, coyoteTimeMax = 0.10f;
     private float jumpBufferTimer = 0f, jumpBufferMax = 0.12f;
     private float dashTimer = 0f, dashDuration = 0.16f, dashSpeed = 1250f;
@@ -35,26 +63,26 @@ public class GameView extends SurfaceView implements Runnable {
     private final List<Platform> platforms = Arrays.asList(
         new Platform(new RectF(0f, 620f, 520f, 720f)),
         new Platform(new RectF(620f, 560f, 940f, 720f)),
-        new Platform(new RectF(1040f, 470f, 1360f, 510f)),
-        new Platform(new RectF(1460f, 380f, 1780f, 420f)),
+        new Platform(new RectF(1040f, 470f, 1280f, 510f), 1020f, 1400f, 470f, 470f, 150f),
+        new Platform(new RectF(1500f, 420f, 1740f, 460f), 1500f, 1500f, 340f, 520f, 130f),
         new Platform(new RectF(1890f, 500f, 2320f, 720f))
     );
     private final List<Spike> spikes = Arrays.asList(
         new Spike(750f, 532f, 48f, 28f),
-        new Spike(1590f, 352f, 48f, 28f),
         new Spike(2010f, 472f, 48f, 28f)
     );
     private final RectF goalRect = new RectF(2180f, 420f, 2260f, 500f);
     private final RectF leftBtn = new RectF(), rightBtn = new RectF(), jumpBtn = new RectF(), dashBtn = new RectF(), resetBtn = new RectF();
     private final Set<Integer> activeMovePointers = new HashSet<>();
-    private final Paint bgPaint = new Paint(), gridPaint = new Paint(), platformPaint = new Paint(), spikePaint = new Paint(), goalPaint = new Paint();
-    private final Paint playerPaint = new Paint(), dashPaint = new Paint(), hudFillPaint = new Paint(), hudStrokePaint = new Paint();
-    private final Paint textPaint = new Paint(), labelPaint = new Paint();
+    private final Paint bgPaint = new Paint(), gridPaint = new Paint(), platformPaint = new Paint(), moverPaint = new Paint();
+    private final Paint spikePaint = new Paint(), goalPaint = new Paint(), playerPaint = new Paint(), dashPaint = new Paint();
+    private final Paint hudFillPaint = new Paint(), hudStrokePaint = new Paint(), textPaint = new Paint(), labelPaint = new Paint();
     public GameView(Context context) {
         super(context);
         bgPaint.setColor(Color.rgb(14, 17, 26));
         gridPaint.setColor(Color.argb(25, 110, 190, 255)); gridPaint.setStrokeWidth(2f);
-        platformPaint.setColor(Color.rgb(52, 66, 94)); spikePaint.setColor(Color.rgb(245, 72, 92)); goalPaint.setColor(Color.rgb(255, 196, 48));
+        platformPaint.setColor(Color.rgb(52, 66, 94)); moverPaint.setColor(Color.rgb(78, 128, 196));
+        spikePaint.setColor(Color.rgb(245, 72, 92)); goalPaint.setColor(Color.rgb(255, 196, 48));
         playerPaint.setColor(Color.rgb(64, 224, 158)); dashPaint.setColor(Color.rgb(92, 180, 255));
         hudFillPaint.setColor(Color.argb(120, 28, 35, 52));
         hudStrokePaint.setColor(Color.argb(180, 130, 165, 220)); hudStrokePaint.setStyle(Paint.Style.STROKE); hudStrokePaint.setStrokeWidth(3f);
@@ -98,76 +126,50 @@ public class GameView extends SurfaceView implements Runnable {
         if (dashCooldown > 0f) dashCooldown = Math.max(0f, dashCooldown - dt);
         if (jumpBufferTimer > 0f) jumpBufferTimer = Math.max(0f, jumpBufferTimer - dt);
         if (moveInput != 0f) facing = moveInput > 0f ? 1f : -1f;
-
-        if (dashTimer > 0f) {
-            dashTimer = Math.max(0f, dashTimer - dt);
-            playerVx = facing * dashSpeed;
-            playerVy = 0f;
-        } else {
+        if (onGround && standingPlatform != null) { playerX += standingPlatform.vx * dt; playerY += standingPlatform.vy * dt; }
+        for (Platform p : platforms) p.update(dt);
+        if (dashTimer > 0f) { dashTimer = Math.max(0f, dashTimer - dt); playerVx = facing * dashSpeed; playerVy = 0f; }
+        else {
             float accel = onGround ? (moveInput != 0f ? groundAccel : groundDecel) : (moveInput != 0f ? airAccel : airDecel);
             float targetVx = moveInput * runMaxSpeed;
             playerVx = playerVx < targetVx ? Math.min(targetVx, playerVx + accel * dt) : Math.max(targetVx, playerVx - accel * dt);
             playerVy += (playerVy > 0f ? gravity * fallGravityMultiplier : gravity) * dt;
         }
-
         playerX = Math.max(0f, playerX + playerVx * dt);
         for (Platform p : platforms) {
             if (playerY + playerSize > p.rect.top + 2f && playerY < p.rect.bottom - 2f) {
-                if (playerVx > 0f && playerX + playerSize > p.rect.left && playerX < p.rect.left) {
-                    playerX = p.rect.left - playerSize; playerVx = 0f;
-                } else if (playerVx < 0f && playerX < p.rect.right && playerX + playerSize > p.rect.right) {
-                    playerX = p.rect.right; playerVx = 0f;
-                }
+                if (playerVx > 0f && playerX + playerSize > p.rect.left && playerX < p.rect.left) { playerX = p.rect.left - playerSize; playerVx = 0f; }
+                else if (playerVx < 0f && playerX < p.rect.right && playerX + playerSize > p.rect.right) { playerX = p.rect.right; playerVx = 0f; }
             }
         }
-
-        if (onGround) { coyoteTimer = coyoteTimeMax; canAirDash = true; }
-        else { coyoteTimer = Math.max(0f, coyoteTimer - dt); }
-
-        if (jumpBufferTimer > 0f && coyoteTimer > 0f && dashTimer <= 0f) {
-            playerVy = jumpVelocity; onGround = false; coyoteTimer = 0f; jumpBufferTimer = 0f;
-        }
-
-        float prevBottom = playerY + playerSize;
-        playerY += playerVy * dt;
-        onGround = false;
+        if (onGround) { coyoteTimer = coyoteTimeMax; canAirDash = true; } else { coyoteTimer = Math.max(0f, coyoteTimer - dt); }
+        if (jumpBufferTimer > 0f && coyoteTimer > 0f && dashTimer <= 0f) { playerVy = jumpVelocity; onGround = false; standingPlatform = null; coyoteTimer = 0f; jumpBufferTimer = 0f; }
+        float prevBottom = playerY + playerSize; playerY += playerVy * dt; onGround = false; standingPlatform = null;
         if (dashTimer <= 0f) {
             for (Platform p : platforms) {
                 if (playerX + playerSize > p.rect.left + 2f && playerX < p.rect.right - 2f) {
-                    if (playerVy >= 0f && prevBottom <= p.rect.top + 10f && playerY + playerSize >= p.rect.top) {
-                        playerY = p.rect.top - playerSize; playerVy = 0f; onGround = true; break;
-                    } else if (playerVy < 0f && playerY <= p.rect.bottom && playerY >= p.rect.top) {
-                        playerY = p.rect.bottom; playerVy = 0f;
-                    }
+                    if (playerVy >= 0f && prevBottom <= p.rect.top + 12f && playerY + playerSize >= p.rect.top) { playerY = p.rect.top - playerSize; playerVy = 0f; onGround = true; standingPlatform = p; break; }
+                    else if (playerVy < 0f && playerY <= p.rect.bottom && playerY >= p.rect.top) { playerY = p.rect.bottom; playerVy = 0f; }
                 }
             }
         }
-
         for (Spike s : spikes) {
-            if (playerX + playerSize >= s.hitbox.left && playerX <= s.hitbox.right && playerY + playerSize >= s.hitbox.top && playerY <= s.hitbox.bottom) {
-                deaths++; respawn(); return;
-            }
+            if (playerX + playerSize >= s.hitbox.left && playerX <= s.hitbox.right && playerY + playerSize >= s.hitbox.top && playerY <= s.hitbox.bottom) { deaths++; respawn(); return; }
         }
-        if (playerX + playerSize >= goalRect.left && playerX <= goalRect.right && playerY + playerSize >= goalRect.top && playerY <= goalRect.bottom) {
-            wins++; respawn(); return;
-        }
+        if (playerX + playerSize >= goalRect.left && playerX <= goalRect.right && playerY + playerSize >= goalRect.top && playerY <= goalRect.bottom) { wins++; respawn(); return; }
         if (playerY > worldHeight + 80f) { deaths++; respawn(); }
     }
-
     private void respawn() {
-        playerX = spawnX; playerY = spawnY; playerVx = 0f; playerVy = 0f;
+        playerX = spawnX; playerY = spawnY; playerVx = 0f; playerVy = 0f; onGround = false; standingPlatform = null;
         dashTimer = 0f; coyoteTimer = 0f; jumpBufferTimer = 0f; canAirDash = true;
-    }
-
-    private void render(Canvas canvas) {
+    }    private void render(Canvas canvas) {
         canvas.drawRect(0f, 0f, getWidth(), getHeight(), bgPaint);
-        canvas.save();
-        canvas.translate(offsetX, 0f); canvas.scale(scale, scale);
+        canvas.save(); canvas.translate(offsetX, 0f); canvas.scale(scale, scale);
         float camX = Math.max(0f, playerX - worldWidth * 0.32f);
         canvas.translate(-camX, 0f);
         for (int gx = ((int) (camX / 80f)) * 80; gx < camX + worldWidth + 80f; gx += 80) canvas.drawLine(gx, 0f, gx, worldHeight, gridPaint);
         for (int gy = 0; gy <= (int) worldHeight; gy += 80) canvas.drawLine(camX, gy, camX + worldWidth, gy, gridPaint);
-        for (Platform p : platforms) canvas.drawRoundRect(p.rect, 8f, 8f, platformPaint);
+        for (Platform p : platforms) canvas.drawRoundRect(p.rect, 8f, 8f, p.speed > 0f ? moverPaint : platformPaint);
         for (Spike s : spikes) drawSpike(canvas, s.bounds);
         canvas.drawRoundRect(goalRect, 10f, 10f, goalPaint);
         boolean fast = dashTimer > 0f || Math.abs(playerVx) > runMaxSpeed * 1.15f;
@@ -177,20 +179,12 @@ public class GameView extends SurfaceView implements Runnable {
         drawBtn(canvas, leftBtn, "<"); drawBtn(canvas, rightBtn, ">"); drawBtn(canvas, jumpBtn, "JUMP"); drawBtn(canvas, dashBtn, "DASH"); drawBtn(canvas, resetBtn, "RST");
     }
     private void drawSpike(Canvas canvas, RectF r) {
-        Path tri = new Path();
-        tri.moveTo(r.left, r.bottom);
-        tri.lineTo(r.centerX(), r.top);
-        tri.lineTo(r.right, r.bottom);
-        tri.close();
-        canvas.drawPath(tri, spikePaint);
+        Path tri = new Path(); tri.moveTo(r.left, r.bottom); tri.lineTo(r.centerX(), r.top); tri.lineTo(r.right, r.bottom); tri.close(); canvas.drawPath(tri, spikePaint);
     }
-
     private void drawBtn(Canvas canvas, RectF rect, String label) {
-        canvas.drawRoundRect(rect, 18f, 18f, hudFillPaint);
-        canvas.drawRoundRect(rect, 18f, 18f, hudStrokePaint);
+        canvas.drawRoundRect(rect, 18f, 18f, hudFillPaint); canvas.drawRoundRect(rect, 18f, 18f, hudStrokePaint);
         canvas.drawText(label, rect.centerX(), rect.centerY() - (labelPaint.descent() + labelPaint.ascent()) * 0.5f, labelPaint);
     }
-
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         int idx = event.getActionIndex(), pointerId = event.getPointerId(idx);
@@ -224,7 +218,6 @@ public class GameView extends SurfaceView implements Runnable {
                 return super.onTouchEvent(event);
         }
     }
-
     private void recomputeMoveInput(MotionEvent event) {
         float dir = 0f;
         for (int i = 0; i < event.getPointerCount(); i++) {
@@ -234,12 +227,10 @@ public class GameView extends SurfaceView implements Runnable {
         }
         moveInput = Math.max(-1f, Math.min(1f, dir));
     }
-
     public void resume() {
         if (running) return;
         running = true; thread = new Thread(this); thread.start();
     }
-
     public void pause() {
         running = false;
         if (thread != null) {
