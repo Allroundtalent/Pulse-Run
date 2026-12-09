@@ -1,0 +1,10 @@
+﻿.gradle/
+build/
+**/build/
+local.properties
+.idea/workspace.xml
+.idea/navEditor.xml
+.idea/assetWizardSettings.xml
+*.iml
+*.apk
+*.aab
