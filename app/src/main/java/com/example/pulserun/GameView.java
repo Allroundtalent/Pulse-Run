@@ -9,6 +9,13 @@ public class GameView extends SurfaceView implements Runnable {
         final RectF rect;
         Platform(RectF r) { rect = r; }
     }
+    private static final class Spike {
+        final RectF bounds, hitbox;
+        Spike(float x, float topY, float w, float h) {
+            bounds = new RectF(x, topY, x + w, topY + h);
+            hitbox = new RectF(x + w * 0.18f, topY + h * 0.28f, x + w * 0.82f, topY + h);
+        }
+    }
     private Thread thread;
     private volatile boolean running = false;
     private final float worldHeight = 720f;
@@ -32,18 +39,22 @@ public class GameView extends SurfaceView implements Runnable {
         new Platform(new RectF(1460f, 380f, 1780f, 420f)),
         new Platform(new RectF(1890f, 500f, 2320f, 720f))
     );
+    private final List<Spike> spikes = Arrays.asList(
+        new Spike(750f, 532f, 48f, 28f),
+        new Spike(1590f, 352f, 48f, 28f),
+        new Spike(2010f, 472f, 48f, 28f)
+    );
     private final RectF goalRect = new RectF(2180f, 420f, 2260f, 500f);
     private final RectF leftBtn = new RectF(), rightBtn = new RectF(), jumpBtn = new RectF(), dashBtn = new RectF(), resetBtn = new RectF();
     private final Set<Integer> activeMovePointers = new HashSet<>();
-    private final Paint bgPaint = new Paint(), gridPaint = new Paint(), platformPaint = new Paint(), goalPaint = new Paint();
+    private final Paint bgPaint = new Paint(), gridPaint = new Paint(), platformPaint = new Paint(), spikePaint = new Paint(), goalPaint = new Paint();
     private final Paint playerPaint = new Paint(), dashPaint = new Paint(), hudFillPaint = new Paint(), hudStrokePaint = new Paint();
     private final Paint textPaint = new Paint(), labelPaint = new Paint();
-
     public GameView(Context context) {
         super(context);
         bgPaint.setColor(Color.rgb(14, 17, 26));
         gridPaint.setColor(Color.argb(25, 110, 190, 255)); gridPaint.setStrokeWidth(2f);
-        platformPaint.setColor(Color.rgb(52, 66, 94)); goalPaint.setColor(Color.rgb(255, 196, 48));
+        platformPaint.setColor(Color.rgb(52, 66, 94)); spikePaint.setColor(Color.rgb(245, 72, 92)); goalPaint.setColor(Color.rgb(255, 196, 48));
         playerPaint.setColor(Color.rgb(64, 224, 158)); dashPaint.setColor(Color.rgb(92, 180, 255));
         hudFillPaint.setColor(Color.argb(120, 28, 35, 52));
         hudStrokePaint.setColor(Color.argb(180, 130, 165, 220)); hudStrokePaint.setStyle(Paint.Style.STROKE); hudStrokePaint.setStrokeWidth(3f);
@@ -132,6 +143,11 @@ public class GameView extends SurfaceView implements Runnable {
             }
         }
 
+        for (Spike s : spikes) {
+            if (playerX + playerSize >= s.hitbox.left && playerX <= s.hitbox.right && playerY + playerSize >= s.hitbox.top && playerY <= s.hitbox.bottom) {
+                deaths++; respawn(); return;
+            }
+        }
         if (playerX + playerSize >= goalRect.left && playerX <= goalRect.right && playerY + playerSize >= goalRect.top && playerY <= goalRect.bottom) {
             wins++; respawn(); return;
         }
@@ -142,6 +158,7 @@ public class GameView extends SurfaceView implements Runnable {
         playerX = spawnX; playerY = spawnY; playerVx = 0f; playerVy = 0f;
         dashTimer = 0f; coyoteTimer = 0f; jumpBufferTimer = 0f; canAirDash = true;
     }
+
     private void render(Canvas canvas) {
         canvas.drawRect(0f, 0f, getWidth(), getHeight(), bgPaint);
         canvas.save();
@@ -151,12 +168,21 @@ public class GameView extends SurfaceView implements Runnable {
         for (int gx = ((int) (camX / 80f)) * 80; gx < camX + worldWidth + 80f; gx += 80) canvas.drawLine(gx, 0f, gx, worldHeight, gridPaint);
         for (int gy = 0; gy <= (int) worldHeight; gy += 80) canvas.drawLine(camX, gy, camX + worldWidth, gy, gridPaint);
         for (Platform p : platforms) canvas.drawRoundRect(p.rect, 8f, 8f, platformPaint);
+        for (Spike s : spikes) drawSpike(canvas, s.bounds);
         canvas.drawRoundRect(goalRect, 10f, 10f, goalPaint);
         boolean fast = dashTimer > 0f || Math.abs(playerVx) > runMaxSpeed * 1.15f;
         canvas.drawRoundRect(new RectF(playerX, playerY, playerX + playerSize, playerY + playerSize), 10f, 10f, fast ? dashPaint : playerPaint);
         canvas.restore();
         canvas.drawText("WINS: " + wins + "   DEATHS: " + deaths, 32f, 56f, textPaint);
         drawBtn(canvas, leftBtn, "<"); drawBtn(canvas, rightBtn, ">"); drawBtn(canvas, jumpBtn, "JUMP"); drawBtn(canvas, dashBtn, "DASH"); drawBtn(canvas, resetBtn, "RST");
+    }
+    private void drawSpike(Canvas canvas, RectF r) {
+        Path tri = new Path();
+        tri.moveTo(r.left, r.bottom);
+        tri.lineTo(r.centerX(), r.top);
+        tri.lineTo(r.right, r.bottom);
+        tri.close();
+        canvas.drawPath(tri, spikePaint);
     }
 
     private void drawBtn(Canvas canvas, RectF rect, String label) {
